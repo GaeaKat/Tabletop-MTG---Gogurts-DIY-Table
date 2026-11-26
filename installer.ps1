@@ -230,6 +230,42 @@ Remove-Item $tmp -Force
 # ---- Patch in the worker URL and install ---------------------------
 if (-not (Test-Path $workshop)) { New-Item -ItemType Directory -Force -Path $workshop | Out-Null }
 $json = $json.Replace('YOUR_WORKER_URL_HERE', $workerHost)
+
+# ---- Route Imgur images through the worker as well ------------------
+# https://i.imgur.com/<file>  ->  https://<worker>/imgur/<file>
+# Test with a real image from the mod first: a worker that hasn't been updated with
+# the /imgur route returns a tiny blank PNG, and Imgur can also refuse the worker
+# (it blocks UK locations), so only rewrite the URLs if an image actually comes back.
+$imgurRegex  = 'https?://i\.imgur\.com/'
+$imgurSample = [regex]::Match($json, $imgurRegex + '[A-Za-z0-9._-]+')
+if ($imgurSample.Success) {
+    $imgurCount = [regex]::Matches($json, $imgurRegex).Count
+    $sampleFile = $imgurSample.Value -replace $imgurRegex, ''
+    $imgurOk = $false
+    try {
+        $r  = Invoke-WebRequest -Uri "https://$workerHost/imgur/$sampleFile" -UseBasicParsing -TimeoutSec 20
+        $ct = "$($r.Headers['Content-Type'])"
+        if ($ct -match '^(image|video)/' -and $r.Content.Length -gt 1000) { $imgurOk = $true }
+    } catch { }
+
+    $doImgur = $imgurOk
+    if ($imgurOk) {
+        Write-Host 'Imgur proxy check: OK' -ForegroundColor Green
+    } else {
+        Write-Host 'Warning: an Imgur image did not load through your worker.' -ForegroundColor Yellow
+        Write-Host '  - Make sure the worker is running the latest script with the /imgur/ route.'
+        Write-Host '  - If you are in the UK, the worker must run outside the UK (Imgur blocks UK locations).'
+        $doImgur = Read-YesNo 'Route Imgur images through the worker anyway? (y/n)'
+    }
+
+    if ($doImgur) {
+        $json = [regex]::Replace($json, $imgurRegex, "https://$workerHost/imgur/")
+        Write-Host "Routed $imgurCount Imgur image URLs through the worker." -ForegroundColor Green
+    } else {
+        Write-Host 'Leaving Imgur URLs as they are.' -ForegroundColor Yellow
+    }
+}
+
 [IO.File]::WriteAllText($modPath, $json)
 Write-Host "Installed mod file: $modPath" -ForegroundColor Green
 
